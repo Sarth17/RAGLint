@@ -10,7 +10,10 @@ chunking:
 
 duplication:
   similarity_threshold: 0.92
-  # Pairs with similarity >= threshold count toward duplication mass
+  # Pairs with similarity >= threshold count toward embedding duplication mass
+  include_lexical_lines: true
+  # Ignore very short lines when measuring repeated-line redundancy
+  lexical_min_line_length: 24
 
 structure:
   long_paragraph_chars: 2000

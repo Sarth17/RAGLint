@@ -26,6 +26,9 @@ class DuplicationConfig(BaseModel):
     """Duplicate detection settings."""
 
     similarity_threshold: float = Field(default=0.92, ge=0.5, le=1.0)
+    # Line-level redundancy catches repeated boilerplate buried inside large chunks.
+    include_lexical_lines: bool = True
+    lexical_min_line_length: int = Field(default=24, ge=8, le=512)
 
 
 class StructureConfig(BaseModel):

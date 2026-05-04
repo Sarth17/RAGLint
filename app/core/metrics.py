@@ -28,11 +28,32 @@ class ChunkStats:
 
 
 def _sentence_boundary_ok(text: str) -> bool:
-    """Heuristic: chunk ends at punctuation or is very short."""
+    """
+    Heuristic: chunk ends at a sentence/clause boundary or is very short.
+
+    Fixed-size windows often end on commas, colons, or list markers; treating
+    those as acceptable avoids false positives versus hard sentence endings.
+    """
     t = text.rstrip()
     if len(t) < 40:
         return True
-    return bool(re.search(r"[.!?…][\"')\]]*\s*$", t))
+    if re.search(r"[.!?…:;，．｡][\"')\]]*\s*$", t):
+        return True
+    if re.search(r"[-–—]\s*$", t):
+        return True
+    return False
+
+
+def _terminal_chunk_flat_indices(chunks: list[TextChunk]) -> set[int]:
+    """Flat indices of the last chunk per source file (natural document end)."""
+    max_doc_idx: dict[str, int] = {}
+    for c in chunks:
+        max_doc_idx[c.source_path] = max(max_doc_idx.get(c.source_path, -1), c.index)
+    return {
+        i
+        for i, c in enumerate(chunks)
+        if c.index == max_doc_idx[c.source_path]
+    }
 
 
 def analyze_chunks(chunks: list[TextChunk], cfg: ChunkingConfig) -> ChunkStats:
@@ -54,7 +75,12 @@ def analyze_chunks(chunks: list[TextChunk], cfg: ChunkingConfig) -> ChunkStats:
     mean = sum(lengths) / n
     var = sum((x - mean) ** 2 for x in lengths) / n if n else 0.0
     large = sum(1 for L in lengths if L >= cfg.large_chunk_chars)
-    bad_boundary = sum(1 for c in chunks if not _sentence_boundary_ok(c.text))
+    terminal = _terminal_chunk_flat_indices(chunks)
+    bad_boundary = sum(
+        1
+        for i, c in enumerate(chunks)
+        if i not in terminal and not _sentence_boundary_ok(c.text)
+    )
     ratio = bad_boundary / n
     return ChunkStats(
         count=n,
@@ -138,6 +164,81 @@ def duplication_percentage(embeddings: np.ndarray, dup_cfg: DuplicationConfig) -
     return float(min(100.0, pct))
 
 
+def lexical_line_redundancy_percent(
+    docs: list[LoadedDocument],
+    min_line_len: int,
+) -> float:
+    """
+    Measure repeated non-trivial lines across the whole corpus.
+
+    Catches boilerplate and copy-pasted lines that chunk-level embedding
+    similarity can miss when duplicates share a window with unique text.
+
+    Args:
+        docs: Loaded documents.
+        min_line_len: Minimum normalized line length to count.
+
+    Returns:
+        Percentage in ``[0, 100]``: redundant line occurrences divided by
+        counted lines (each occurrence beyond the first of a line counts).
+    """
+    from collections import Counter
+
+    counted: list[str] = []
+    for d in docs:
+        for raw in d.text.splitlines():
+            norm = re.sub(r"\s+", " ", raw.strip()).lower()
+            if len(norm) < min_line_len:
+                continue
+            counted.append(norm)
+    if len(counted) < 2:
+        return 0.0
+    freq = Counter(counted)
+    redundant = sum(c - 1 for c in freq.values() if c > 1)
+    pct = 100.0 * redundant / len(counted)
+    logger.info(
+        "Lexical line redundancy: %.1f%% (%s redundant / %s counted lines)",
+        pct,
+        redundant,
+        len(counted),
+    )
+    return float(min(100.0, pct))
+
+
+def corpus_duplication_percent(
+    embeddings: np.ndarray,
+    docs: list[LoadedDocument],
+    dup_cfg: DuplicationConfig,
+) -> tuple[float, float, float]:
+    """
+    Combine embedding pair duplication with lexical line redundancy.
+
+    The reported value is the maximum of the two signals so either near-duplicate
+    chunks *or* repeated lines surface clearly.
+
+    Args:
+        embeddings: Chunk embedding matrix (rows align with chunk order).
+        docs: Source documents for lexical pass.
+        dup_cfg: Duplication configuration.
+
+    Returns:
+        Tuple of ``(combined_percent, embedding_pair_percent, lexical_percent)``.
+    """
+    emb_pct = duplication_percentage(embeddings, dup_cfg)
+    if dup_cfg.include_lexical_lines:
+        lex_pct = lexical_line_redundancy_percent(docs, dup_cfg.lexical_min_line_length)
+    else:
+        lex_pct = 0.0
+    combined = max(emb_pct, lex_pct)
+    logger.info(
+        "Corpus duplication (reported): %.1f%% — embedding pairs %.1f%%, lexical lines %.1f%%",
+        combined,
+        emb_pct,
+        lex_pct,
+    )
+    return float(combined), float(emb_pct), float(lex_pct)
+
+
 def _heading_lines(text: str) -> int:
     """Count markdown-style headings."""
     return sum(1 for line in text.splitlines() if re.match(r"^\s{0,3}#{1,6}\s+\S", line))
@@ -161,15 +262,17 @@ def structure_analysis(full_text_by_path: dict[str, str], cfg: StructureConfig) 
             "long_run_penalty": 1.0,
         }
 
-    total_chars = sum(len(t) for t in full_text_by_path.values())
-    heading_chars_weight = 0.0
+    heading_density_sum = 0.0
     para_cv_sum = 0.0
     long_run_max = 0
 
     for text in full_text_by_path.values():
-        lines = text.splitlines()
+        raw_lines = text.splitlines()
+        non_empty_line_count = sum(1 for ln in raw_lines if ln.strip())
+        line_count = max(1, non_empty_line_count)
         heads = _heading_lines(text)
-        heading_chars_weight += heads * 80  # weight headings vs raw chars
+        # Per-file density so one huge low-structure file cannot erase headings elsewhere.
+        heading_density_sum += min(1.0, heads / line_count)
 
         paras = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
         if paras:
@@ -181,12 +284,12 @@ def structure_analysis(full_text_by_path: dict[str, str], cfg: StructureConfig) 
         else:
             para_cv_sum += 1.0
 
-        # longest stretch without paragraph break
         longest = max((len(p) for p in paras), default=len(text))
         long_run_max = max(long_run_max, longest)
 
-    heading_ratio = heading_chars_weight / max(1, total_chars)
-    paragraph_balance = para_cv_sum / max(1, len(full_text_by_path))
+    n_docs = max(1, len(full_text_by_path))
+    heading_ratio = heading_density_sum / n_docs
+    paragraph_balance = para_cv_sum / n_docs
     long_norm = min(1.0, long_run_max / max(1, cfg.long_paragraph_chars))
 
     return {

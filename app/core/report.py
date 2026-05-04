@@ -15,7 +15,7 @@ from app.core.metrics import (
     ChunkStats,
     analyze_chunks,
     chunk_quality_score,
-    duplication_percentage,
+    corpus_duplication_percent,
     metadata_quality_score,
     structure_analysis,
     structure_score,
@@ -38,6 +38,8 @@ class ReadinessReport:
     retrieval: float
     chunk_stats: ChunkStats
     retrieval_detail: RetrievalSimResult
+    duplication_embedding_percent: float = 0.0
+    duplication_lexical_percent: float = 0.0
     issues: list[str] = field(default_factory=list)
     recommendations: list[str] = field(default_factory=list)
 
@@ -46,6 +48,8 @@ class ReadinessReport:
         return {
             "chunk_quality": self.chunk_quality,
             "duplication_percent": self.duplication_percent,
+            "duplication_embedding_percent": self.duplication_embedding_percent,
+            "duplication_lexical_percent": self.duplication_lexical_percent,
             "structure": self.structure,
             "metadata": self.metadata,
             "retrieval": self.retrieval,
@@ -59,6 +63,7 @@ class ReadinessReport:
 def _derive_issues_and_recs(
     report: ReadinessReport,
     settings: RagLintSettings,
+    structure_metrics: dict[str, float] | None = None,
 ) -> None:
     """Populate issues and recommendations from thresholds and scores."""
     cfg = settings
@@ -77,12 +82,38 @@ def _derive_issues_and_recs(
         recs.append("Prefer sentence-aware or paragraph-aware splitting")
 
     if report.duplication_percent > 12.0:
-        issues.append("High near-duplicate chunk pairs (embedding similarity)")
-        recs.append("Deduplicate overlapping sources or tighten chunk boundaries")
+        if report.duplication_lexical_percent >= report.duplication_embedding_percent:
+            issues.append("High repeated-line redundancy across the corpus")
+            recs.append(
+                "Remove duplicated boilerplate lines or deduplicate templates before chunking"
+            )
+        else:
+            issues.append("High near-duplicate chunk pairs (embedding similarity)")
+            recs.append("Deduplicate overlapping sources or tighten chunk boundaries")
 
     if report.structure < cfg.scoring.structure_max * 0.55:
-        issues.append("Weak document structure (headings / paragraphs)")
-        recs.append("Add markdown headings and break up long unbroken text blocks")
+        sm = structure_metrics or {}
+        heading_ratio = float(sm.get("heading_ratio", 0.0))
+        long_pen = float(sm.get("long_run_penalty", 0.0))
+        strong_headings = heading_ratio >= max(
+            0.08,
+            cfg.structure.min_heading_ratio_for_bonus * 3.0,
+        )
+        if strong_headings:
+            issues.append(
+                "Headings look reasonable on average, but long plain-text runs and/or "
+                "uneven paragraph sizes still reduce the structure score"
+            )
+            if long_pen >= 0.25:
+                recs.append(
+                    "Split very long paragraphs with blank lines (and optional subheadings) in dense text files"
+                )
+            recs.append(
+                "Keep section sizes more uniform so chunking does not mix tiny headers with huge bodies in one window"
+            )
+        else:
+            issues.append("Weak document structure (headings / paragraphs)")
+            recs.append("Add markdown headings and break up long unbroken text blocks")
 
     if report.retrieval < cfg.scoring.retrieval_max * 0.55:
         issues.append("Synthetic retrieval checks show weak grounding")
@@ -121,7 +152,15 @@ def format_cli_report(report: ReadinessReport) -> str:
         "AI Data Readiness Report",
         "",
         f"Chunk Quality: {report.chunk_quality:.1f} / 10",
-        f"Duplication:   {report.duplication_percent:.0f}%",
+        f"Duplication:   {report.duplication_percent:.0f}%"
+        + (
+            f"  (chunks {report.duplication_embedding_percent:.0f}%, lines {report.duplication_lexical_percent:.0f}%)"
+            if (
+                report.duplication_embedding_percent > 1.0
+                or report.duplication_lexical_percent > 1.0
+            )
+            else ""
+        ),
         f"Structure:     {report.structure:.1f} / 10",
         f"Metadata:      {report.metadata:.1f} / 10",
         f"Retrieval:     {report.retrieval:.1f} / 10",
@@ -180,7 +219,11 @@ def _analyze_loaded(
     )
     embeddings = np.asarray(embeddings, dtype=np.float32)
 
-    dup_pct = duplication_percentage(embeddings, settings.duplication)
+    dup_pct, dup_emb, dup_lex = corpus_duplication_percent(
+        embeddings,
+        docs,
+        settings.duplication,
+    )
     meta_q = metadata_quality_score(docs, chunks)
     rsim = simulate_retrieval(
         chunks,
@@ -198,8 +241,10 @@ def _analyze_loaded(
         retrieval=rsim.retrieval_quality_score,
         chunk_stats=cstats,
         retrieval_detail=rsim,
+        duplication_embedding_percent=dup_emb,
+        duplication_lexical_percent=dup_lex,
     )
-    _derive_issues_and_recs(report, settings)
+    _derive_issues_and_recs(report, settings, struct_m)
     logger.info("Scan complete")
     return report
 

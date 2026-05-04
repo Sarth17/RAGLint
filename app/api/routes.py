@@ -28,6 +28,8 @@ class ScanResponse(BaseModel):
 
     chunk_quality: float
     duplication_percent: float
+    duplication_embedding_percent: float = 0.0
+    duplication_lexical_percent: float = 0.0
     structure: float
     metadata: float
     retrieval: float
@@ -42,6 +44,8 @@ def _to_response(report: ReadinessReport) -> ScanResponse:
     return ScanResponse(
         chunk_quality=d["chunk_quality"],
         duplication_percent=d["duplication_percent"],
+        duplication_embedding_percent=d["duplication_embedding_percent"],
+        duplication_lexical_percent=d["duplication_lexical_percent"],
         structure=d["structure"],
         metadata=d["metadata"],
         retrieval=d["retrieval"],

@@ -72,18 +72,18 @@ Edit `configs/default.yaml` or pass `--config` to override thresholds (chunk siz
 AI Data Readiness Report
 
 Chunk Quality: 6.8 / 10
-Duplication:   21%
+Duplication:   18%  (chunks 0%, lines 18%)
 Structure:     5.5 / 10
 Metadata:      7.0 / 10
 Retrieval:     7.2 / 10
 
 Issues:
 - Large chunks detected (>=1200 chars, ~300+ tokens)
-- High near-duplicate chunk pairs (embedding similarity)
+- High repeated-line redundancy across the corpus
 
 Recommendations:
 - Reduce target chunk size or enable semantic paragraph-aware chunking
-- Deduplicate overlapping sources or tighten chunk boundaries
+- Remove duplicated boilerplate lines or deduplicate templates before chunking
 ----------------------------------
 ```
 

@@ -8,7 +8,9 @@ from app.core.chunking import TextChunk
 from app.core.metrics import (
     analyze_chunks,
     chunk_quality_score,
+    corpus_duplication_percent,
     duplication_percentage,
+    lexical_line_redundancy_percent,
     metadata_quality_score,
     structure_analysis,
     structure_score,
@@ -34,6 +36,28 @@ def test_duplication_zero_single_vector() -> None:
     e = np.array([[1.0, 0.0, 0.0]], dtype=np.float64)
     pct = duplication_percentage(e, DuplicationConfig(similarity_threshold=0.9))
     assert pct == 0.0
+
+
+def test_lexical_line_redundancy_detects_repeated_lines() -> None:
+    body = (
+        "Unique introduction line for the document here.\n"
+        "Duplication probe: RAGLint sample notes (plain text).\n"
+        "Duplication probe: RAGLint sample notes (plain text).\n"
+        "Duplication probe: RAGLint sample notes (plain text).\n"
+    )
+    docs = [LoadedDocument("notes.txt", body, ".txt")]
+    pct = lexical_line_redundancy_percent(docs, min_line_len=24)
+    assert pct > 25.0
+
+
+def test_corpus_duplication_combines_signals() -> None:
+    line = "This is a long repeated line used for duplication testing purposes.\n"
+    docs = [LoadedDocument("a.txt", line * 4, ".txt")]
+    emb = np.eye(4, dtype=np.float64)
+    cfg = DuplicationConfig(similarity_threshold=0.99, include_lexical_lines=True)
+    combined, emb_pct, lex_pct = corpus_duplication_percent(emb, docs, cfg)
+    assert lex_pct > 50.0
+    assert combined == max(emb_pct, lex_pct)
 
 
 def test_chunk_quality_penalizes_large_chunks() -> None:
