@@ -1,0 +1,28 @@
+# RAGLint default thresholds (override via --config)
+
+chunking:
+  fixed_size: 512
+  fixed_overlap: 64
+  use_semantic: false
+  # Characters above this count as "large" for scoring (rough ~128 tokens at 4 chars/token)
+  large_chunk_chars: 1200
+  max_large_chunk_ratio: 0.15
+
+duplication:
+  similarity_threshold: 0.92
+  # Pairs with similarity >= threshold count toward duplication mass
+
+structure:
+  long_paragraph_chars: 2000
+  min_heading_ratio_for_bonus: 0.02
+
+retrieval:
+  top_k: 5
+  num_synthetic_queries: 5
+  min_hit_similarity: 0.25
+  embedding_model: "sentence-transformers/all-MiniLM-L6-v2"
+
+scoring:
+  chunk_quality_max: 10.0
+  structure_max: 10.0
+  retrieval_max: 10.0
