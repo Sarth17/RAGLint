@@ -10,7 +10,7 @@ from app.utils.text import normalize_text
 
 logger = logging.getLogger(__name__)
 
-SUPPORTED_SUFFIXES = {".txt", ".md", ".pdf"}
+SUPPORTED_SUFFIXES = {".txt", ".md", ".pdf", ".docx"}
 
 
 @dataclass(frozen=True)
@@ -43,6 +43,20 @@ def _read_pdf(path: Path) -> str:
     return "\n".join(parts)
 
 
+def _read_docx(path: Path) -> str:
+    try:
+        from docx import Document
+    except ImportError as exc:  # pragma: no cover - guarded by requirements
+        raise RuntimeError("python-docx is required for DOCX support") from exc
+    doc = Document(str(path))
+    parts: list[str] = []
+    for paragraph in doc.paragraphs:
+        text = paragraph.text.strip()
+        if text:
+            parts.append(text)
+    return "\n".join(parts)
+
+
 def load_file(path: Path) -> str:
     """
     Load raw text from a supported file.
@@ -59,6 +73,8 @@ def load_file(path: Path) -> str:
     suffix = path.suffix.lower()
     if suffix == ".pdf":
         return _read_pdf(path)
+    if suffix == ".docx":
+        return _read_docx(path)
     if suffix in {".txt", ".md"}:
         return _read_txt(path)
     raise ValueError(f"Unsupported file type: {suffix}")
